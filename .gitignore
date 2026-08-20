@@ -1,0 +1,27 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# OS Metadata
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# Project local files
+.python-version
+.gents/
+
+# YouTube downloads (Temporary files & final audios)
+*.mp3
+*.m4a
+*.webm
+*.part
+*.ytdl
+
+# Application Logs
+*.log

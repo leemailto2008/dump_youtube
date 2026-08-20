@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>YouTube 音訊下載與轉檔工具</title>
+    <!-- Google Fonts: Outfit (標題/內文) & JetBrains Mono (終端機) -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Outfit:wght@400;500;700&display=swap" rel="stylesheet">
+    
+    <style>
+        :root {
+            --bg-color: #0b0f19;
+            --bg-gradient: linear-gradient(135deg, #0b0f19 0%, #030712 100%);
+            --card-bg: rgba(17, 24, 39, 0.7);
+            --card-border: rgba(255, 255, 255, 0.08);
+            --primary-accent: #8b5cf6; /* Violet */
+            --secondary-accent: #6366f1; /* Indigo */
+            --success-color: #10b981; /* Emerald */
+            --error-color: #ef4444; /* Red */
+            --text-main: #f3f4f6;
+            --text-muted: #9ca3af;
+            --font-main: 'Outfit', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            --font-mono: 'JetBrains Mono', monospace;
+        }
+
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+
+        body {
+            font-family: var(--font-main);
+            background: var(--bg-gradient);
+            color: var(--text-main);
+            min-height: 100vh;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            padding: 20px;
+            overflow-x: hidden;
+        }
+
+        /* 霓虹背景光圈效果 */
+        .glow-orb {
+            position: absolute;
+            width: 400px;
+            height: 400px;
+            border-radius: 50%;
+            background: radial-gradient(circle, rgba(139, 92, 246, 0.15) 0%, rgba(99, 102, 241, 0) 70%);
+            z-index: 0;
+            pointer-events: none;
+        }
+        .orb-1 { top: 10%; left: 15%; }
+        .orb-2 { bottom: 10%; right: 15%; }
+
+        .container {
+            position: relative;
+            z-index: 1;
+            width: 100%;
+            max-width: 800px;
+        }
+
+        /* 磨砂玻璃卡片 */
+        .card {
+            background: var(--card-bg);
+            border: 1px solid var(--card-border);
+            border-radius: 24px;
+            padding: 40px;
+            backdrop-filter: blur(16px);
+            -webkit-backdrop-filter: blur(16px);
+            box-shadow: 0 20px 40px rgba(0, 0, 0, 0.4);
+            transition: transform 0.3s ease, box-shadow 0.3s ease;
+        }
+
+        .card:hover {
+            box-shadow: 0 20px 50px rgba(139, 92, 246, 0.15);
+        }
+
+        header {
+            text-align: center;
+            margin-bottom: 35px;
+        }
+
+        h1 {
+            font-size: 2.5rem;
+            font-weight: 700;
+            margin-bottom: 10px;
+            background: linear-gradient(to right, #a78bfa, #818cf8);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+            letter-spacing: -0.5px;
+        }
+
+        p.subtitle {
+            color: var(--text-muted);
+            font-size: 1.05rem;
+        }
+
+        .form-group {
+            margin-bottom: 25px;
+        }
+
+        label {
+            display: block;
+            font-size: 0.9rem;
+            font-weight: 500;
+            margin-bottom: 8px;
+            color: var(--text-muted);
+            text-transform: uppercase;
+            letter-spacing: 1px;
+        }
+
+        /* 網址輸入框 */
+        .input-wrapper {
+            position: relative;
+        }
+
+        input[type="text"] {
+            width: 100%;
+            padding: 16px 20px;
+            background: rgba(17, 24, 39, 0.6);
+            border: 1.5px solid var(--card-border);
+            border-radius: 12px;
+            color: var(--text-main);
+            font-size: 1rem;
+            outline: none;
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.2);
+        }
+
+        input[type="text"]:focus {
+            border-color: var(--primary-accent);
+            box-shadow: 0 0 0 4px rgba(139, 92, 246, 0.15), inset 0 2px 4px rgba(0, 0, 0, 0.2);
+            background: rgba(17, 24, 39, 0.9);
+        }
+
+        /* 播放清單選項樣式 */
+        .checkbox-container {
+            display: flex;
+            align-items: center;
+            user-select: none;
+            cursor: pointer;
+            margin-top: 15px;
+            color: var(--text-muted);
+            font-size: 0.95rem;
+            transition: color 0.2s ease;
+        }
+
+        .checkbox-container:hover {
+            color: var(--text-main);
+        }
+
+        .checkbox-container input {
+            display: none;
+        }
+
+        .custom-checkbox {
+            width: 20px;
+            height: 20px;
+            border: 2px solid var(--text-muted);
+            border-radius: 6px;
+            margin-right: 10px;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.2s ease;
+        }
+
+        .checkbox-container input:checked + .custom-checkbox {
+            border-color: var(--primary-accent);
+            background: var(--primary-accent);
+        }
+
+        .checkbox-container input:checked + .custom-checkbox::after {
+            content: "✓";
+            color: white;
+            font-size: 0.8rem;
+            font-weight: bold;
+        }
+
+        /* 霓虹發光下載按鈕 */
+        .btn-download {
+            width: 100%;
+            padding: 16px;
+            border: none;
+            border-radius: 12px;
+            background: linear-gradient(135deg, var(--primary-accent) 0%, var(--secondary-accent) 100%);
+            color: white;
+            font-size: 1.1rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            box-shadow: 0 4px 20px rgba(139, 92, 246, 0.3);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .btn-download:hover:not(:disabled) {
+            transform: translateY(-2px);
+            box-shadow: 0 8px 25px rgba(139, 92, 246, 0.5);
+            filter: brightness(1.1);
+        }
+
+        .btn-download:active:not(:disabled) {
+            transform: translateY(0);
+        }
+
+        .btn-download:disabled {
+            background: rgba(55, 65, 81, 0.5);
+            border: 1px solid rgba(255, 255, 255, 0.05);
+            color: var(--text-muted);
+            cursor: not-allowed;
+            box-shadow: none;
+        }
+
+        /* 虛擬終端機輸出盒 */
+        .terminal-wrapper {
+            margin-top: 35px;
+            display: none;
+            animation: fadeIn 0.4s ease forwards;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+
+        .terminal-header {
+            background: #1f2937;
+            border: 1px solid var(--card-border);
+            border-bottom: none;
+            border-radius: 12px 12px 0 0;
+            padding: 12px 20px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+        }
+
+        .terminal-dots {
+            display: flex;
+            gap: 8px;
+        }
+
+        .dot {
+            width: 12px;
+            height: 12px;
+            border-radius: 50%;
+        }
+        .dot-red { background: #ef4444; }
+        .dot-yellow { background: #f59e0b; }
+        .dot-green { background: #10b981; }
+
+        .terminal-title {
+            font-family: var(--font-mono);
+            font-size: 0.8rem;
+            color: var(--text-muted);
+        }
+
+        .terminal-body {
+            background: #030712;
+            border: 1px solid var(--card-border);
+            border-radius: 0 0 12px 12px;
+            padding: 20px;
+            height: 300px;
+            overflow-y: auto;
+            font-family: var(--font-mono);
+            font-size: 0.9rem;
+            line-height: 1.6;
+            color: #10b981; /* Classic green terminal text */
+            box-shadow: inset 0 4px 12px rgba(0, 0, 0, 0.6);
+            scrollbar-width: thin;
+            scrollbar-color: rgba(255, 255, 255, 0.1) transparent;
+        }
+
+        .terminal-body::-webkit-scrollbar {
+            width: 6px;
+        }
+        .terminal-body::-webkit-scrollbar-thumb {
+            background: rgba(255, 255, 255, 0.1);
+            border-radius: 3px;
+        }
+
+        /* 終端機日誌樣式 */
+        .log-line {
+            white-space: pre-wrap;
+            margin-bottom: 6px;
+        }
+        .log-line.system { color: #38bdf8; } /* Sky Blue */
+        .log-line.success { color: #34d399; font-weight: bold; } /* Emerald */
+        .log-line.error { color: #f87171; font-weight: bold; } /* Rose */
+        .log-line.info { color: #fbbf24; } /* Amber */
+    </style>
+</head>
+<body>
+    <div class="glow-orb orb-1"></div>
+    <div class="glow-orb orb-2"></div>
+
+    <div class="container">
+        <div class="card">
+            <header>
+                <h1>YouTube MP3 Downloader</h1>
+                <p class="subtitle">輸入連結或播放清單網址，一鍵下載高品質 MP3 音訊</p>
+            </header>
+
+            <main>
+                <form id="downloadForm">
+                    <div class="form-group">
+                        <label for="url">YouTube 網址 (URL)</label>
+                        <div class="input-wrapper">
+                            <input 
+                                type="text" 
+                                id="url" 
+                                placeholder="請貼上影片網址，例如 https://www.youtube.com/watch?v=..." 
+                                required 
+                                autocomplete="off"
+                            >
+                        </div>
+                        
+                        <label class="checkbox-container">
+                            <input type="checkbox" id="playlist">
+                            <span class="custom-checkbox"></span>
+                            若是播放清單，請一併下載整個清單 (Playlist)
+                        </label>
+                    </div>
+
+                    <button type="submit" id="submitBtn" class="btn-download">
+                        <span>⬇️ 開始下載與轉檔</span>
+                    </button>
+                </form>
+
+                <div id="terminalWrapper" class="terminal-wrapper">
+                    <div class="terminal-header">
+                        <div class="terminal-dots">
+                            <div class="dot dot-red"></div>
+                            <div class="dot dot-yellow"></div>
+                            <div class="dot dot-green"></div>
+                        </div>
+                        <div class="terminal-title">yt-dlp-downloader@terminal</div>
+                        <div></div>
+                    </div>
+                    <div id="terminalBody" class="terminal-body">
+                        <!-- Terminal logs go here -->
+                    </div>
+                </div>
+            </main>
+        </div>
+    </div>
+
+    <script>
+        const form = document.getElementById('downloadForm');
+        const urlInput = document.getElementById('url');
+        const playlistCheckbox = document.getElementById('playlist');
+        const submitBtn = document.getElementById('submitBtn');
+        const terminalWrapper = document.getElementById('terminalWrapper');
+        const terminalBody = document.getElementById('terminalBody');
+
+        form.addEventListener('submit', function(e) {
+            e.preventDefault();
+
+            const url = urlInput.value.trim();
+            const playlist = playlistCheckbox.checked;
+
+            if (!url) return;
+
+            // 1. 初始化介面狀態
+            urlInput.disabled = true;
+            playlistCheckbox.disabled = true;
+            submitBtn.disabled = true;
+            submitBtn.innerHTML = '<span>⏳ 處理中...</span>';
+
+            // 2. 顯示並清空終端機
+            terminalWrapper.style.display = 'block';
+            terminalBody.innerHTML = '';
+            appendLog('🚀 已發起下載請求，正在連接後端...', 'system');
+
+            // 3. 連接 SSE (Server-Sent Events) 端點
+            const queryUrl = `/api/download?url=${encodeURIComponent(url)}&download_playlist=${playlist}`;
+            const eventSource = new EventSource(queryUrl);
+
+            eventSource.onmessage = function(event) {
+                const data = event.data;
+                
+                // 根據特定日誌關鍵字著色
+                let logType = 'normal';
+                if (data.includes('💡') || data.includes('WARNING')) {
+                    logType = 'info';
+                } else if (data.includes('🎉') || data.includes('✓')) {
+                    logType = 'success';
+                } else if (data.includes('✗') || data.includes('ERROR') || data.includes('HTTP Error')) {
+                    logType = 'error';
+                } else if (data.includes('🚀')) {
+                    logType = 'system';
+                }
+
+                appendLog(data, logType);
+
+                // 若任務結束，關閉連線並重置表單狀態
+                if (data.includes('🎉 下載與轉檔完全成功！任務結束。') || 
+                    data.includes('✗ 任務執行失敗') || 
+                    data.includes('✗ 執行期間發生錯誤')) {
+                    eventSource.close();
+                    resetForm();
+                }
+            };
+
+            eventSource.onerror = function(err) {
+                appendLog('✗ 連線中斷或發生錯誤，已自動關閉連線。', 'error');
+                eventSource.close();
+                resetForm();
+            };
+        });
+
+        function appendLog(text, type = 'normal') {
+            const line = document.createElement('div');
+            line.className = `log-line ${type}`;
+            line.textContent = text;
+            terminalBody.appendChild(line);
+            
+            // 自動捲動到最底部
+            terminalBody.scrollTop = terminalBody.scrollHeight;
+        }
+
+        function resetForm() {
+            urlInput.disabled = false;
+            playlistCheckbox.disabled = false;
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = '<span>⬇️ 開始下載與轉檔</span>';
+        }
+    </script>
+</body>
+</html>
