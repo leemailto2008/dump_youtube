@@ -6,6 +6,7 @@ Description: FastAPI 後端服務，支援 YouTube 下載的即時日誌串流 (
 """
 
 import os
+import queue
 import shutil
 import signal
 import subprocess
@@ -43,17 +44,159 @@ def decrement_active() -> None:
         active_downloads = max(0, active_downloads - 1)
         last_activity_time = time.time()
 
+class DownloadTask:
+    def __init__(self, url: str, playlist: bool):
+        self.url = url
+        self.playlist = playlist
+        self.process = None
+        self.logs = []
+        self.status = "running"  # "running", "success", "failed", "cancelled"
+        self.listeners = []      # 儲存活躍的 queue.Queue 實例
+        self.lock = threading.Lock()
+        self.thread = None
+
+    def start(self) -> None:
+        cmd = [
+            sys.executable, "-m", "yt_dlp",
+            "--newline",
+            "-o", "%(title)s.%(ext)s"
+        ]
+        if not self.playlist:
+            cmd.append("--no-playlist")
+            
+        has_ffmpeg = bool(shutil.which("ffmpeg"))
+        if has_ffmpeg:
+            cmd.extend(["-x", "--audio-format", "mp3", "--audio-quality", "0"])
+        else:
+            self.logs.append("data: 💡 [系統提示] 偵測到系統未安裝 ffmpeg，下載後將保留原始音訊格式 (如 .m4a 或 .webm)。\n\n")
+            
+        cmd.append(self.url)
+        self.logs.append("data: 🚀 正在初始化下載任務...\n\n")
+        
+        env = os.environ.copy()
+        env["PYTHONUNBUFFERED"] = "1"
+        
+        try:
+            self.process = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                bufsize=1,
+                env=env,
+                preexec_fn=os.setsid  # 創建新進程群組以一併終止 ffmpeg 等子進程
+            )
+            self.thread = threading.Thread(target=self._read_output, daemon=True)
+            self.thread.start()
+        except Exception as e:
+            self.status = "failed"
+            self.add_log(f"✗ 執行期間發生錯誤: {str(e)}")
+
+    def _read_output(self) -> None:
+        # 逐行讀取 stdout
+        for line in iter(self.process.stdout.readline, ''):
+            clean_line = line.strip("\r\n")
+            if clean_line:
+                self.add_log(clean_line)
+                
+        self.process.stdout.close()
+        return_code = self.process.wait()
+        
+        with self.lock:
+            if self.status == "running":
+                if return_code == 0:
+                    self.status = "success"
+                    self.add_log("🎉 下載與轉檔完全成功！任務結束。")
+                else:
+                    self.status = "failed"
+                    self.add_log(f"✗ 任務執行失敗，結束代碼 (Exit Code): {return_code}")
+            
+            # 發送結束訊號 (None) 給所有聽眾
+            for q in list(self.listeners):
+                try:
+                    q.put(None)
+                except Exception:
+                    pass
+
+    def add_log(self, raw_line: str) -> None:
+        # 格式化為 SSE 格式
+        sse_line = f"data: {raw_line}\n\n"
+        with self.lock:
+            self.logs.append(sse_line)
+            # 更新活動時間，防止背景下載時被關閉
+            update_activity()
+            for q in list(self.listeners):
+                try:
+                    q.put(sse_line)
+                except Exception:
+                    pass
+
+    def add_listener(self) -> queue.Queue:
+        q = queue.Queue()
+        with self.lock:
+            # 1. 先把歷史日誌送入新 queue，使其能接續顯示
+            for log in self.logs:
+                q.put(log)
+            # 2. 如果任務已結束，直接發送結束訊號
+            if self.status != "running":
+                q.put(None)
+            else:
+                self.listeners.append(q)
+        return q
+
+    def remove_listener(self, q: queue.Queue) -> None:
+        with self.lock:
+            if q in self.listeners:
+                self.listeners.remove(q)
+
+    def cancel(self) -> None:
+        with self.lock:
+            if self.status == "running":
+                self.status = "cancelled"
+                self.add_log("🛑 使用者手動中止了下載任務。")
+                if self.process and self.process.poll() is None:
+                    try:
+                        pgid = os.getpgid(self.process.pid)
+                        print(f"⚠️ [系統提示] 收到取消請求，正在終止下載進程群組 (PGID: {pgid})...")
+                        os.killpg(pgid, signal.SIGTERM)
+                        # 給予最多 3 秒的優雅結束時間
+                        for _ in range(30):
+                            time.sleep(0.1)
+                            if self.process.poll() is not None:
+                                break
+                        else:
+                            # 仍未結束，強制殺死整个群組 (包括其子進程如 ffmpeg)
+                            print(f"⚠️ [系統提示] 進程群組 (PGID: {pgid}) 未能結束，強制殺死 (SIGKILL)...")
+                            os.killpg(pgid, signal.SIGKILL)
+                            self.process.wait()
+                    except Exception as e:
+                        print(f"⚠️ [系統提示] 終止進程群組時發生錯誤: {str(e)}")
+                # 廣播結束訊號
+                for q in list(self.listeners):
+                    try:
+                        q.put(None)
+                    except Exception:
+                        pass
+
+current_task = None
+current_task_lock = threading.Lock()
+
+def is_any_task_running() -> bool:
+    global current_task
+    if current_task and current_task.status == "running":
+        return True
+    return False
+
 def check_idle_timeout() -> None:
-    """背景監控執行緒：若閒置超過 10 分鐘且無進行中的下載，自動結束伺服器"""
+    """背景監控執行緒：若閒置超過 10 分鐘且無活躍連線及背景下載，自動結束伺服器"""
     IDLE_TIMEOUT = 600  # 10 分鐘 (600 秒)
     while True:
         time.sleep(10)
         with lock:
-            if active_downloads == 0:
+            if active_downloads == 0 and not is_any_task_running():
                 elapsed = time.time() - last_activity_time
                 if elapsed >= IDLE_TIMEOUT:
-                    print(f"\n⏳ [系統提示] 系統已閒置超過 {IDLE_TIMEOUT // 60} 分鐘。正在自動關閉服務以釋放 Port 8000...")
-                    # 發送 SIGINT 信號給自己，讓 uvicorn 釋放連接埠並優雅結束
+                    print(f"\n⏳ [系統提示] 系統已閒置超過 {IDLE_TIMEOUT // 60} 分鐘且無背景下載。正在自動關閉服務...")
                     os.kill(os.getpid(), signal.SIGINT)
                     break
 
@@ -74,77 +217,70 @@ def read_index():
         return FileResponse(index_path)
     return {"error": "index.html not found"}
 
+@app.get("/api/active-task")
+def get_active_task():
+    global current_task
+    with current_task_lock:
+        if current_task and current_task.status == "running":
+            return {
+                "active": True,
+                "url": current_task.url,
+                "playlist": current_task.playlist
+            }
+        return {"active": False}
+
+@app.post("/api/cancel")
+def cancel_task():
+    global current_task
+    with current_task_lock:
+        if current_task and current_task.status == "running":
+            current_task.cancel()
+            return {"status": "cancelled"}
+        return {"status": "no_active_task"}
+
 # 即時下載串流端點
 @app.get("/api/download")
 def download_stream(url: str = Query(...), download_playlist: bool = Query(False)):
+    global current_task
+    with current_task_lock:
+        if current_task and current_task.status == "running":
+            # 如果已有運行中的下載，且 URL 不同，拒絕請求並提示
+            if current_task.url != url:
+                def error_generator():
+                    yield f"data: 💡 [系統提示] 目前已有下載任務正在進行中 ({current_task.url})。請先停止該任務或等待其完成。\n\n"
+                return StreamingResponse(error_generator(), media_type="text/event-stream")
+            task = current_task
+        else:
+            task = DownloadTask(url, download_playlist)
+            task.start()
+            current_task = task
+
     def event_generator():
         increment_active()
+        q = task.add_listener()
         try:
-            # 基本的 yt-dlp 指令
-            cmd = [
-                sys.executable, "-m", "yt_dlp",
-                "--newline",             # 讓進度條以新行輸出，便於即時讀取
-                "-o", "%(title)s.%(ext)s"  # 儲存格式
-            ]
-            
-            # 處理播放清單選項
-            if not download_playlist:
-                cmd.append("--no-playlist")
-                
-            # 檢查是否安裝 ffmpeg 並加入轉檔設定
-            has_ffmpeg = bool(shutil.which("ffmpeg"))
-            if has_ffmpeg:
-                cmd.extend([
-                    "-x", 
-                    "--audio-format", "mp3", 
-                    "--audio-quality", "0"
-                ])
-            else:
-                yield "data: 💡 [系統提示] 偵測到系統未安裝 ffmpeg，下載後將保留原始音訊格式 (如 .m4a 或 .webm)。\n\n"
-                
-            cmd.append(url)
-            
-            yield "data: 🚀 正在初始化下載任務...\n\n"
-            
-            # 設定環境變數以確保 Python 輸出不被緩衝 (Unbuffered)
-            env = os.environ.copy()
-            env["PYTHONUNBUFFERED"] = "1"
-            
-            process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-                env=env
-            )
-            
-            # 讀取子程序的輸出並推送給前端
-            for line in iter(process.stdout.readline, ''):
-                clean_line = line.strip("\r\n")
-                if clean_line:
-                    yield f"data: {clean_line}\n\n"
-            
-            process.stdout.close()
-            return_code = process.wait()
-            
-            if return_code == 0:
-                yield "data: 🎉 下載與轉檔完全成功！任務結束。\n\n"
-            else:
-                yield f"data: ✗ 任務執行失敗，結束代碼 (Exit Code): {return_code}\n\n"
-                
-        except Exception as e:
-            yield f"data: ✗ 執行期間發生錯誤: {str(e)}\n\n"
+            while True:
+                try:
+                    # 使用 1 秒的 timeout 以允許定期檢查連線是否中斷
+                    log_line = q.get(timeout=1.0)
+                    if log_line is None:
+                        break
+                    yield log_line
+                except queue.Empty:
+                    continue
+        except Exception:
+            # 捕捉前端中斷連線 (例如關閉視窗) 的異常
+            pass
         finally:
-            # 無論下載成功、失敗或使用者中斷連線，皆減少計數
+            task.remove_listener(q)
             decrement_active()
-            
+
     return StreamingResponse(event_generator(), media_type="text/event-stream")
 
 if __name__ == "__main__":
     import uvicorn
     print("🚀 YouTube MP3 下載器 Web UI 啟動中...")
     print("👉 請使用瀏覽器開啟 http://127.0.0.1:8000")
-    print("⏳ 提示: 系統偵測到 10 分鐘無任何活動時，將會自動關閉並釋放連接埠。")
+    print("⏳ 提示: 系統偵測到 10 分鐘無 any 活動時，將會自動關閉並釋放連接埠。")
     # reload=False 以免多重行程影響自動關閉與 Port 釋放
     uvicorn.run(app, host="127.0.0.1", port=8000)

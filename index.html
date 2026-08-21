@@ -218,6 +218,35 @@
             box-shadow: none;
         }
 
+        /* 停止下載按鈕 */
+        .btn-stop {
+            width: 100%;
+            padding: 16px;
+            border: none;
+            border-radius: 12px;
+            background: linear-gradient(135deg, #ef4444 0%, #b91c1c 100%);
+            color: white;
+            font-size: 1.1rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            box-shadow: 0 4px 20px rgba(239, 68, 68, 0.3);
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 10px;
+        }
+
+        .btn-stop:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 8px 25px rgba(239, 68, 68, 0.5);
+            filter: brightness(1.1);
+        }
+
+        .btn-stop:active {
+            transform: translateY(0);
+        }
+
         /* 虛擬終端機輸出盒 */
         .terminal-wrapper {
             margin-top: 35px;
@@ -326,6 +355,10 @@
                             <span class="custom-checkbox"></span>
                             若是播放清單，請一併下載整個清單 (Playlist)
                         </label>
+
+                        <div id="playlistWarning" style="display: none; margin-top: 12px; color: #f59e0b; font-size: 0.9rem; line-height: 1.5; padding: 12px; background: rgba(245, 158, 11, 0.1); border-left: 4px solid #f59e0b; border-radius: 8px;">
+                            ⚠️ <strong>注意：</strong> 下載整個播放清單可能耗費大量時間與網路頻寬。如果您在下載中想隨時中斷，可以點擊「停止下載」按鈕。
+                        </div>
                     </div>
 
                     <button type="submit" id="submitBtn" class="btn-download">
@@ -358,29 +391,49 @@
         const submitBtn = document.getElementById('submitBtn');
         const terminalWrapper = document.getElementById('terminalWrapper');
         const terminalBody = document.getElementById('terminalBody');
+        const playlistWarning = document.getElementById('playlistWarning');
 
-        form.addEventListener('submit', function(e) {
-            e.preventDefault();
+        let eventSource = null;
 
-            const url = urlInput.value.trim();
-            const playlist = playlistCheckbox.checked;
+        playlistCheckbox.addEventListener('change', function() {
+            if (this.checked) {
+                playlistWarning.style.display = 'block';
+            } else {
+                playlistWarning.style.display = 'none';
+            }
+        });
 
-            if (!url) return;
+        // 頁面載入時檢查是否有背景下載任務正在進行
+        window.addEventListener('DOMContentLoaded', function() {
+            fetch('/api/active-task')
+                .then(res => res.json())
+                .then(data => {
+                    if (data.active) {
+                        // 鎖定 UI 並重啟連線
+                        urlInput.value = data.url;
+                        playlistCheckbox.checked = data.playlist;
+                        playlistCheckbox.dispatchEvent(new Event('change'));
+                        
+                        urlInput.disabled = true;
+                        playlistCheckbox.disabled = true;
+                        submitBtn.classList.remove('btn-download');
+                        submitBtn.classList.add('btn-stop');
+                        submitBtn.innerHTML = '<span>🛑 停止下載</span>';
+                        terminalWrapper.style.display = 'block';
+                        terminalBody.innerHTML = '';
+                        
+                        appendLog('🔄 偵測到背景下載任務，正在接續進度日誌...', 'system');
+                        
+                        // 重啟日誌連接
+                        connectSSE(data.url, data.playlist);
+                    }
+                })
+                .catch(err => console.error('無法取得活躍任務狀態:', err));
+        });
 
-            // 1. 初始化介面狀態
-            urlInput.disabled = true;
-            playlistCheckbox.disabled = true;
-            submitBtn.disabled = true;
-            submitBtn.innerHTML = '<span>⏳ 處理中...</span>';
-
-            // 2. 顯示並清空終端機
-            terminalWrapper.style.display = 'block';
-            terminalBody.innerHTML = '';
-            appendLog('🚀 已發起下載請求，正在連接後端...', 'system');
-
-            // 3. 連接 SSE (Server-Sent Events) 端點
+        function connectSSE(url, playlist) {
             const queryUrl = `/api/download?url=${encodeURIComponent(url)}&download_playlist=${playlist}`;
-            const eventSource = new EventSource(queryUrl);
+            eventSource = new EventSource(queryUrl);
 
             eventSource.onmessage = function(event) {
                 const data = event.data;
@@ -393,7 +446,7 @@
                     logType = 'success';
                 } else if (data.includes('✗') || data.includes('ERROR') || data.includes('HTTP Error')) {
                     logType = 'error';
-                } else if (data.includes('🚀')) {
+                } else if (data.includes('🚀') || data.includes('🔄') || data.includes('🛑 已向後端')) {
                     logType = 'system';
                 }
 
@@ -402,8 +455,10 @@
                 // 若任務結束，關閉連線並重置表單狀態
                 if (data.includes('🎉 下載與轉檔完全成功！任務結束。') || 
                     data.includes('✗ 任務執行失敗') || 
+                    data.includes('🛑 使用者手動中止了下載任務。') ||
                     data.includes('✗ 執行期間發生錯誤')) {
                     eventSource.close();
+                    eventSource = null;
                     resetForm();
                 }
             };
@@ -411,8 +466,47 @@
             eventSource.onerror = function(err) {
                 appendLog('✗ 連線中斷或發生錯誤，已自動關閉連線。', 'error');
                 eventSource.close();
+                eventSource = null;
                 resetForm();
             };
+        }
+
+        form.addEventListener('submit', function(e) {
+            e.preventDefault();
+
+            // 如果已經有連線，代表使用者點擊了「停止下載」
+            if (eventSource) {
+                // 發送 POST 請求給後端以取消下載任務
+                fetch('/api/cancel', { method: 'POST' })
+                    .then(res => res.json())
+                    .then(data => {
+                        appendLog('🛑 已向後端發送取消請求...', 'system');
+                    })
+                    .catch(err => {
+                        appendLog('✗ 無法與後端通訊以取消任務。', 'error');
+                    });
+                return;
+            }
+
+            const url = urlInput.value.trim();
+            const playlist = playlistCheckbox.checked;
+
+            if (!url) return;
+
+            // 1. 初始化介面狀態：按鈕不 disable，但外觀改成停止按鈕
+            urlInput.disabled = true;
+            playlistCheckbox.disabled = true;
+            submitBtn.classList.remove('btn-download');
+            submitBtn.classList.add('btn-stop');
+            submitBtn.innerHTML = '<span>🛑 停止下載</span>';
+
+            // 2. 顯示並清空終端機
+            terminalWrapper.style.display = 'block';
+            terminalBody.innerHTML = '';
+            appendLog('🚀 已發起下載請求，正在連接後端...', 'system');
+
+            // 3. 連接 SSE
+            connectSSE(url, playlist);
         });
 
         function appendLog(text, type = 'normal') {
@@ -428,7 +522,8 @@
         function resetForm() {
             urlInput.disabled = false;
             playlistCheckbox.disabled = false;
-            submitBtn.disabled = false;
+            submitBtn.classList.remove('btn-stop');
+            submitBtn.classList.add('btn-download');
             submitBtn.innerHTML = '<span>⬇️ 開始下載與轉檔</span>';
         }
     </script>
