@@ -118,12 +118,15 @@ class DownloadTask:
         
         with self.lock:
             if self.status == "running":
-                if return_code == 0:
+                is_playlist_finished = any("Finished downloading playlist" in l for l in self.logs)
+                if return_code == 0 or is_playlist_finished:
                     self.status = "success"
-                    self.add_log("🎉 下載與轉檔完全成功！任務結束。")
+                    self.add_log("🎉 下載與轉檔已全數完成！任務結束。")
                 else:
                     self.status = "failed"
-                    self.add_log(f"✗ 任務執行失敗，結束代碼 (Exit Code): {return_code}")
+                    self.add_log(f"✗ 任務執行結束，結束代碼 (Exit Code): {return_code}")
+                # 發送明確的結束信號
+                self.add_log("[DONE]")
             
             # 發送結束訊號 (None) 給所有聽眾
             for q in list(self.listeners):

@@ -498,11 +498,21 @@
                     logType = 'system';
                 }
 
+                if (data === '[DONE]') {
+                    eventSource.close();
+                    eventSource = null;
+                    resetForm();
+                    return;
+                }
+
                 appendLog(data, logType);
 
                 // 若任務結束，關閉連線並重置表單狀態
-                if (data.includes('🎉 下載與轉檔完全成功！任務結束。') || 
+                if (data.includes('[DONE]') ||
+                    data.includes('🎉 下載與轉檔') || 
+                    data.includes('Finished downloading playlist') ||
                     data.includes('✗ 任務執行失敗') || 
+                    data.includes('✗ 任務執行結束') || 
                     data.includes('🛑 使用者手動中止了下載任務。') ||
                     data.includes('✗ 執行期間發生錯誤')) {
                     eventSource.close();
@@ -574,6 +584,24 @@
             submitBtn.classList.add('btn-download');
             submitBtn.innerHTML = '<span>⬇️ 開始下載與轉檔</span>';
         }
+
+        // 自癒輪詢機制 (Self-Healing Fallback): 若背景下載已結束但前端未重置，自動還原為正常下載按鈕
+        setInterval(function() {
+            if (submitBtn.classList.contains('btn-stop')) {
+                fetch('/api/active-task')
+                    .then(res => res.json())
+                    .then(data => {
+                        if (!data.active) {
+                            if (eventSource) {
+                                eventSource.close();
+                                eventSource = null;
+                            }
+                            resetForm();
+                        }
+                    })
+                    .catch(() => {});
+            }
+        }, 2000);
 
         // 強制清理進程樹按鈕事件
         cleanupBtn.addEventListener('click', function() {
