@@ -247,6 +247,48 @@
             transform: translateY(0);
         }
 
+        /* 動作按鈕群組與強制清理按鈕 */
+        .actions-group {
+            display: flex;
+            gap: 12px;
+            margin-top: 10px;
+        }
+
+        .btn-cleanup {
+            flex: 0 0 auto;
+            padding: 16px 20px;
+            border: 1px solid rgba(239, 68, 68, 0.4);
+            border-radius: 12px;
+            background: rgba(239, 68, 68, 0.12);
+            color: #fca5a5;
+            font-size: 0.95rem;
+            font-weight: 600;
+            cursor: pointer;
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            white-space: nowrap;
+        }
+
+        .btn-cleanup:hover:not(:disabled) {
+            background: rgba(239, 68, 68, 0.25);
+            border-color: #ef4444;
+            color: #ffffff;
+            transform: translateY(-2px);
+            box-shadow: 0 4px 15px rgba(239, 68, 68, 0.3);
+        }
+
+        .btn-cleanup:active:not(:disabled) {
+            transform: translateY(0);
+        }
+
+        .btn-cleanup:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+
         /* 虛擬終端機輸出盒 */
         .terminal-wrapper {
             margin-top: 35px;
@@ -361,9 +403,14 @@
                         </div>
                     </div>
 
-                    <button type="submit" id="submitBtn" class="btn-download">
-                        <span>⬇️ 開始下載與轉檔</span>
-                    </button>
+                    <div class="actions-group">
+                        <button type="submit" id="submitBtn" class="btn-download" style="flex: 1;">
+                            <span>⬇️ 開始下載與轉檔</span>
+                        </button>
+                        <button type="button" id="cleanupBtn" class="btn-cleanup" title="搜尋並透過系統層級指令強制終止所有背景殘留或卡住的下載進程樹 (Process Tree)">
+                            <span>🧹 強制清理進程樹</span>
+                        </button>
+                    </div>
                 </form>
 
                 <div id="terminalWrapper" class="terminal-wrapper">
@@ -389,6 +436,7 @@
         const urlInput = document.getElementById('url');
         const playlistCheckbox = document.getElementById('playlist');
         const submitBtn = document.getElementById('submitBtn');
+        const cleanupBtn = document.getElementById('cleanupBtn');
         const terminalWrapper = document.getElementById('terminalWrapper');
         const terminalBody = document.getElementById('terminalBody');
         const playlistWarning = document.getElementById('playlistWarning');
@@ -526,6 +574,45 @@
             submitBtn.classList.add('btn-download');
             submitBtn.innerHTML = '<span>⬇️ 開始下載與轉檔</span>';
         }
+
+        // 強制清理進程樹按鈕事件
+        cleanupBtn.addEventListener('click', function() {
+            if (!confirm('確定要強制搜尋並終止所有背景殘留的 yt-dlp / ffmpeg 下載進程樹嗎？')) {
+                return;
+            }
+
+            cleanupBtn.disabled = true;
+            cleanupBtn.innerHTML = '<span>⏳ 清理中...</span>';
+
+            // 確保終端機顯示並記錄日誌
+            terminalWrapper.style.display = 'block';
+            appendLog('🔍 [系統指令] 正在搜尋並透過系統層級指令 (Process Tree Kill) 強制清理殘留任務...', 'system');
+
+            // 若前端目前有 SSE 串流連線，主動中斷
+            if (eventSource) {
+                eventSource.close();
+                eventSource = null;
+            }
+
+            fetch('/api/cleanup-orphans', { method: 'POST' })
+                .then(res => res.json())
+                .then(data => {
+                    if (data.killed_count > 0) {
+                        appendLog(`🎉 [系統清理完成] ${data.message} (終止 PIDs: ${data.killed_pids.join(', ')})`, 'success');
+                    } else {
+                        appendLog(`✨ [系統檢查完畢] ${data.message}`, 'info');
+                    }
+                    resetForm();
+                })
+                .catch(err => {
+                    appendLog(`✗ [系統錯誤] 無法執行進程清理指令: ${err}`, 'error');
+                    resetForm();
+                })
+                .finally(() => {
+                    cleanupBtn.disabled = false;
+                    cleanupBtn.innerHTML = '<span>🧹 強制清理進程樹</span>';
+                });
+        });
     </script>
 </body>
 </html>

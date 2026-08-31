@@ -14,7 +14,8 @@ Thumbs.db
 
 # Project local files
 .python-version
-.gents/
+.agents/
+downloads/
 
 # YouTube downloads (Temporary files & final audios)
 *.mp3

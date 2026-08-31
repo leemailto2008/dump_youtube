@@ -14,15 +14,20 @@ import sys
 from contextlib import asynccontextmanager
 import threading
 import time
+import psutil
 from fastapi import FastAPI, Query
 from fastapi.responses import StreamingResponse, FileResponse
 
 # FastAPI 實例會在下方定義 lifespan 後初始化
 
 # 閒置關閉機制 (Idle Shutdown Mechanism)
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+DOWNLOADS_DIR = os.path.join(BASE_DIR, "downloads")
+os.makedirs(DOWNLOADS_DIR, exist_ok=True)
+
 last_activity_time = time.time()
 active_downloads = 0
-lock = threading.Lock()
+lock = threading.RLock()
 
 def update_activity() -> None:
     """更新最後活動時間"""
@@ -56,10 +61,13 @@ class DownloadTask:
         self.thread = None
 
     def start(self) -> None:
+        output_template = os.path.join(DOWNLOADS_DIR, "%(title)s.%(ext)s")
         cmd = [
             sys.executable, "-m", "yt_dlp",
             "--newline",
-            "-o", "%(title)s.%(ext)s"
+            "-f", "bestaudio/best",
+            "--ignore-errors",
+            "-o", output_template
         ]
         if not self.playlist:
             cmd.append("--no-playlist")
@@ -72,20 +80,26 @@ class DownloadTask:
             
         cmd.append(self.url)
         self.logs.append("data: 🚀 正在初始化下載任務...\n\n")
+        self.logs.append(f"data: 📁 下載存放目錄: {DOWNLOADS_DIR}\n\n")
         
         env = os.environ.copy()
         env["PYTHONUNBUFFERED"] = "1"
         
+        popen_kwargs = {
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.STDOUT,
+            "text": True,
+            "bufsize": 1,
+            "env": env,
+        }
+        # 跨平台進程群組設定 (Windows vs POSIX)
+        if sys.platform == "win32":
+            popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            popen_kwargs["preexec_fn"] = os.setsid
+        
         try:
-            self.process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                bufsize=1,
-                env=env,
-                preexec_fn=os.setsid  # 創建新進程群組以一併終止 ffmpeg 等子進程
-            )
+            self.process = subprocess.Popen(cmd, **popen_kwargs)
             self.thread = threading.Thread(target=self._read_output, daemon=True)
             self.thread.start()
         except Exception as e:
@@ -156,21 +170,36 @@ class DownloadTask:
                 self.add_log("🛑 使用者手動中止了下載任務。")
                 if self.process and self.process.poll() is None:
                     try:
-                        pgid = os.getpgid(self.process.pid)
-                        print(f"⚠️ [系統提示] 收到取消請求，正在終止下載進程群組 (PGID: {pgid})...")
-                        os.killpg(pgid, signal.SIGTERM)
-                        # 給予最多 3 秒的優雅結束時間
-                        for _ in range(30):
-                            time.sleep(0.1)
-                            if self.process.poll() is not None:
-                                break
+                        pid = self.process.pid
+                        print(f"⚠️ [系統提示] 收到取消請求，正在終止下載進程樹 (PID: {pid})...")
+                        # 1. 透過 psutil 遞迴終止整顆進程樹 (Process Tree)
+                        try:
+                            parent = psutil.Process(pid)
+                            for child in parent.children(recursive=True):
+                                try:
+                                    child.kill()
+                                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                                    pass
+                            parent.kill()
+                        except (psutil.NoSuchProcess, psutil.AccessDenied):
+                            pass
+
+                        # 2. 額外系統層級指令防護 (Windows: taskkill /F /T, POSIX: killpg)
+                        if sys.platform == "win32":
+                            subprocess.run(
+                                ["taskkill", "/F", "/T", "/PID", str(pid)],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL
+                            )
                         else:
-                            # 仍未結束，強制殺死整个群組 (包括其子進程如 ffmpeg)
-                            print(f"⚠️ [系統提示] 進程群組 (PGID: {pgid}) 未能結束，強制殺死 (SIGKILL)...")
-                            os.killpg(pgid, signal.SIGKILL)
-                            self.process.wait()
+                            try:
+                                pgid = os.getpgid(pid)
+                                os.killpg(pgid, signal.SIGKILL)
+                            except Exception:
+                                pass
+                        self.process.wait(timeout=2)
                     except Exception as e:
-                        print(f"⚠️ [系統提示] 終止進程群組時發生錯誤: {str(e)}")
+                        print(f"⚠️ [系統提示] 終止進程時發生錯誤: {str(e)}")
                 # 廣播結束訊號
                 for q in list(self.listeners):
                     try:
@@ -179,13 +208,85 @@ class DownloadTask:
                         pass
 
 current_task = None
-current_task_lock = threading.Lock()
+current_task_lock = threading.RLock()
 
 def is_any_task_running() -> bool:
     global current_task
     if current_task and current_task.status == "running":
         return True
     return False
+
+def cleanup_orphan_processes() -> dict:
+    """搜尋所有可能是之前啟動或殘留的 yt-dlp / ffmpeg 下載進程，並透過系統層級指令強制清理進程樹"""
+    global current_task, active_downloads
+    current_pid = os.getpid()
+    killed_pids = []
+
+    # 1. 終止當前任務
+    with current_task_lock:
+        if current_task and current_task.status == "running":
+            current_task.cancel()
+        current_task = None
+    
+    with lock:
+        active_downloads = 0
+        last_activity_time = time.time()
+
+    # 2. 搜索整個系統中的殘留下載與轉檔進程樹 (Process Tree)
+    for proc in psutil.process_iter(['pid', 'name']):
+        try:
+            pid = proc.info['pid']
+            if pid == current_pid:
+                continue
+            name = (proc.info['name'] or '').lower()
+            # 快速過濾：只有名稱含關鍵詞的進程才進一步檢查 cmdline
+            if not any(k in name for k in ('python', 'yt-dlp', 'ffmpeg')):
+                continue
+
+            try:
+                cmdline = ' '.join(proc.cmdline() or []).lower()
+            except (psutil.AccessDenied, psutil.NoSuchProcess):
+                cmdline = ''
+
+            is_match = False
+            # 判斷是否為 yt-dlp 相關進程 (包含 python -m yt_dlp 或 yt-dlp.exe)
+            if 'yt_dlp' in cmdline or 'yt-dlp' in name:
+                is_match = True
+            # 判斷是否為 ffmpeg 轉檔進程
+            elif 'ffmpeg' in name or 'ffmpeg' in cmdline:
+                is_match = True
+
+            if is_match:
+                try:
+                    p = psutil.Process(pid)
+                    # 遞迴強制終止所有子進程樹 (Child Processes)
+                    for child in p.children(recursive=True):
+                        try:
+                            child.kill()
+                        except (psutil.NoSuchProcess, psutil.AccessDenied):
+                            pass
+                    p.kill()
+
+                    # Windows 系統層級指令雙重保險 (taskkill /F /T)
+                    if sys.platform == "win32":
+                        subprocess.run(
+                            ["taskkill", "/F", "/T", "/PID", str(pid)],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL
+                        )
+                    killed_pids.append(pid)
+                except (psutil.NoSuchProcess, psutil.AccessDenied):
+                    pass
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+
+    msg = f"已成功終止 {len(killed_pids)} 個殘留下載與轉檔進程樹！" if killed_pids else "系統目前無任何殘留或卡住的下載進程。"
+    return {
+        "status": "success",
+        "killed_count": len(killed_pids),
+        "killed_pids": killed_pids,
+        "message": msg
+    }
 
 def check_idle_timeout() -> None:
     """背景監控執行緒：若閒置超過 10 分鐘且無活躍連線及背景下載，自動結束伺服器"""
@@ -197,7 +298,10 @@ def check_idle_timeout() -> None:
                 elapsed = time.time() - last_activity_time
                 if elapsed >= IDLE_TIMEOUT:
                     print(f"\n⏳ [系統提示] 系統已閒置超過 {IDLE_TIMEOUT // 60} 分鐘且無背景下載。正在自動關閉服務...")
-                    os.kill(os.getpid(), signal.SIGINT)
+                    if sys.platform == "win32":
+                        os.kill(os.getpid(), signal.SIGTERM)
+                    else:
+                        os.kill(os.getpid(), signal.SIGINT)
                     break
 
 @asynccontextmanager
@@ -237,6 +341,12 @@ def cancel_task():
             current_task.cancel()
             return {"status": "cancelled"}
         return {"status": "no_active_task"}
+
+@app.post("/api/cleanup-orphans")
+def api_cleanup_orphans():
+    """強制清理系統中殘留的下載任務進程樹"""
+    update_activity()
+    return cleanup_orphan_processes()
 
 # 即時下載串流端點
 @app.get("/api/download")

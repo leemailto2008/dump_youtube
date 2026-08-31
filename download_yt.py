@@ -21,11 +21,16 @@ def main() -> None:
         print("✗ 網址不得為空。")
         sys.exit(1)
         
+    # 建立並指定下載目錄
+    base_dir = os.path.dirname(os.path.abspath(__file__))
+    downloads_dir = os.path.join(base_dir, "downloads")
+    os.makedirs(downloads_dir, exist_ok=True)
+
     # 設定下載參數
     ydl_opts = {
         'format': 'bestaudio/best',
-        # 下載至目前目錄，檔名格式為 "標題.副檔名"
-        'outtmpl': '%(title)s.%(ext)s',
+        # 下載至 downloads 目錄，檔名格式為 "標題.副檔名"
+        'outtmpl': os.path.join(downloads_dir, '%(title)s.%(ext)s'),
         # 忽略下載錯誤，繼續下載播放清單中的其他影片
         'ignoreerrors': True,
         # 顯示下載與轉檔的進度

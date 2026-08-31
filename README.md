@@ -99,6 +99,7 @@ python download_yt.py "https://www.youtube.com/watch?v=xxxxxxxxxxx"
 ├── app.py           # FastAPI backend server with SSE & Idle Shutdown
 ├── index.html       # Web UI frontend (Glassmorphism & animations)
 ├── download_yt.py   # CLI-based unified downloader script
+├── downloads/       # Audio downloads output folder
 ├── requirements.txt # Python dependencies
 └── README.md        # This instruction manual
 ```
