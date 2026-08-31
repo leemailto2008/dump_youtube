@@ -49,15 +49,28 @@ def decrement_active() -> None:
         active_downloads = max(0, active_downloads - 1)
         last_activity_time = time.time()
 
+def get_ffmpeg_path() -> str | None:
+    """自動偵測系統中的 ffmpeg，若無則調用 imageio-ffmpeg 內建執行檔"""
+    path = shutil.which("ffmpeg")
+    if path:
+        return path
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
 class DownloadTask:
-    def __init__(self, url: str, playlist: bool):
+    def __init__(self, url: str, playlist: bool, download_video: bool = False, download_subtitles: bool = False):
         self.url = url
         self.playlist = playlist
+        self.download_video = download_video
+        self.download_subtitles = download_subtitles
         self.process = None
         self.logs = []
         self.status = "running"  # "running", "success", "failed", "cancelled"
         self.listeners = []      # 儲存活躍的 queue.Queue 實例
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.thread = None
 
     def start(self) -> None:
@@ -65,18 +78,41 @@ class DownloadTask:
         cmd = [
             sys.executable, "-m", "yt_dlp",
             "--newline",
-            "-f", "bestaudio/best",
             "--ignore-errors",
             "-o", output_template
         ]
+
+        ffmpeg_exe = get_ffmpeg_path()
+        if ffmpeg_exe:
+            cmd.extend(["--ffmpeg-location", ffmpeg_exe])
+
         if not self.playlist:
             cmd.append("--no-playlist")
             
-        has_ffmpeg = bool(shutil.which("ffmpeg"))
-        if has_ffmpeg:
-            cmd.extend(["-x", "--audio-format", "mp3", "--audio-quality", "0"])
+        if self.download_video:
+            self.logs.append("data: 🎬 [模式] 正在啟動高畫質完整影片下載 (含視訊與聲音，MP4)...\n\n")
+            if ffmpeg_exe:
+                cmd.extend(["-f", "bestvideo+bestaudio/best", "--merge-output-format", "mp4"])
+            else:
+                cmd.extend(["-f", "best"])
         else:
-            self.logs.append("data: 💡 [系統提示] 偵測到系統未安裝 ffmpeg，下載後將保留原始音訊格式 (如 .m4a 或 .webm)。\n\n")
+            self.logs.append("data: 🎵 [模式] 正在啟動純音訊下載 (MP3)...\n\n")
+            if ffmpeg_exe:
+                cmd.extend(["-f", "bestaudio/best", "-x", "--audio-format", "mp3", "--audio-quality", "0"])
+            else:
+                self.logs.append("data: 💡 [系統提示] 偵測到系統未安裝 ffmpeg，下載後將保留原始音訊格式 (如 .m4a 或 .webm)。\n\n")
+                cmd.extend(["-f", "bestaudio/best"])
+
+        if self.download_subtitles:
+            self.logs.append("data: 📝 [選項] 已啟用字幕下載 (繁中/英文/自動生成字幕)...\n\n")
+            cmd.extend([
+                "--write-subs",
+                "--write-auto-subs",
+                "--sub-langs", "zh-Hant,zh-TW,zh,en,all",
+                "--sub-format", "srt/vtt/best"
+            ])
+            if self.download_video and ffmpeg_exe:
+                cmd.append("--embed-subs")
             
         cmd.append(self.url)
         self.logs.append("data: 🚀 正在初始化下載任務...\n\n")
@@ -332,7 +368,9 @@ def get_active_task():
             return {
                 "active": True,
                 "url": current_task.url,
-                "playlist": current_task.playlist
+                "playlist": current_task.playlist,
+                "download_video": current_task.download_video,
+                "download_subtitles": current_task.download_subtitles
             }
         return {"active": False}
 
@@ -353,7 +391,12 @@ def api_cleanup_orphans():
 
 # 即時下載串流端點
 @app.get("/api/download")
-def download_stream(url: str = Query(...), download_playlist: bool = Query(False)):
+def download_stream(
+    url: str = Query(...),
+    download_playlist: bool = Query(False),
+    download_video: bool = Query(False),
+    download_subtitles: bool = Query(False)
+):
     global current_task
     with current_task_lock:
         if current_task and current_task.status == "running":
@@ -364,7 +407,12 @@ def download_stream(url: str = Query(...), download_playlist: bool = Query(False
                 return StreamingResponse(error_generator(), media_type="text/event-stream")
             task = current_task
         else:
-            task = DownloadTask(url, download_playlist)
+            task = DownloadTask(
+                url=url,
+                playlist=download_playlist,
+                download_video=download_video,
+                download_subtitles=download_subtitles
+            )
             task.start()
             current_task = task
 

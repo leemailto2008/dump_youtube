@@ -10,6 +10,17 @@ import shutil
 import sys
 import yt_dlp
 
+def get_ffmpeg_path() -> str | None:
+    """自動偵測系統中的 ffmpeg，若無則調用 imageio-ffmpeg 內建執行檔"""
+    path = shutil.which("ffmpeg")
+    if path:
+        return path
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return None
+
 def main() -> None:
     # 支援從命令列參數傳入網址
     if len(sys.argv) > 1:
@@ -38,6 +49,10 @@ def main() -> None:
         'no_warnings': False,
     }
     
+    ffmpeg_exe = get_ffmpeg_path()
+    if ffmpeg_exe:
+        ydl_opts['ffmpeg_location'] = ffmpeg_exe
+
     # 檢查是否同時包含單一影片與播放清單 (例如 watch?v=xxx&list=yyy)
     if "list=" in url and ("v=" in url or "watch" in url):
         print("\n💡 提示: 偵測到網址同時包含單一影片與播放清單 (Playlist)。")
@@ -49,7 +64,7 @@ def main() -> None:
             print("➡️ 將下載整個播放清單。")
             
     # 檢查 ffmpeg 是否可用
-    if shutil.which("ffmpeg"):
+    if ffmpeg_exe:
         ydl_opts['postprocessors'] = [{
             'key': 'FFmpegExtractAudio',
             'preferredcodec': 'mp3',

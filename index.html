@@ -137,13 +137,27 @@
             background: rgba(17, 24, 39, 0.9);
         }
 
-        /* 播放清單選項樣式 */
+        /* 播放清單與選項群組樣式 */
+        .options-group {
+            margin-top: 18px;
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+            background: rgba(17, 24, 39, 0.4);
+            border: 1px solid var(--card-border);
+            border-radius: 12px;
+            padding: 16px 20px;
+        }
+
+        .options-group .checkbox-container {
+            margin-top: 0;
+        }
+
         .checkbox-container {
             display: flex;
             align-items: center;
             user-select: none;
             cursor: pointer;
-            margin-top: 15px;
             color: var(--text-muted);
             font-size: 0.95rem;
             transition: color 0.2s ease;
@@ -392,11 +406,25 @@
                             >
                         </div>
                         
-                        <label class="checkbox-container">
-                            <input type="checkbox" id="playlist">
-                            <span class="custom-checkbox"></span>
-                            若是播放清單，請一併下載整個清單 (Playlist)
-                        </label>
+                        <div class="options-group">
+                            <label class="checkbox-container">
+                                <input type="checkbox" id="downloadVideo">
+                                <span class="custom-checkbox"></span>
+                                🎬 下載高畫質完整影片 (含視訊與聲音，MP4)
+                            </label>
+
+                            <label class="checkbox-container">
+                                <input type="checkbox" id="downloadSubtitles">
+                                <span class="custom-checkbox"></span>
+                                📝 下載繁中/英文字幕檔 (含自動生成字幕)
+                            </label>
+
+                            <label class="checkbox-container">
+                                <input type="checkbox" id="playlist">
+                                <span class="custom-checkbox"></span>
+                                📚 若是播放清單，請一併下載整個清單 (Playlist)
+                            </label>
+                        </div>
 
                         <div id="playlistWarning" style="display: none; margin-top: 12px; color: #f59e0b; font-size: 0.9rem; line-height: 1.5; padding: 12px; background: rgba(245, 158, 11, 0.1); border-left: 4px solid #f59e0b; border-radius: 8px;">
                             ⚠️ <strong>注意：</strong> 下載整個播放清單可能耗費大量時間與網路頻寬。如果您在下載中想隨時中斷，可以點擊「停止下載」按鈕。
@@ -435,6 +463,8 @@
         const form = document.getElementById('downloadForm');
         const urlInput = document.getElementById('url');
         const playlistCheckbox = document.getElementById('playlist');
+        const downloadVideoCheckbox = document.getElementById('downloadVideo');
+        const downloadSubtitlesCheckbox = document.getElementById('downloadSubtitles');
         const submitBtn = document.getElementById('submitBtn');
         const cleanupBtn = document.getElementById('cleanupBtn');
         const terminalWrapper = document.getElementById('terminalWrapper');
@@ -442,6 +472,17 @@
         const playlistWarning = document.getElementById('playlistWarning');
 
         let eventSource = null;
+
+        function updateSubmitButtonLabel() {
+            if (submitBtn.classList.contains('btn-stop')) return;
+            if (downloadVideoCheckbox.checked) {
+                submitBtn.innerHTML = '<span>⬇️ 開始下載影片 (MP4)</span>';
+            } else {
+                submitBtn.innerHTML = '<span>⬇️ 開始下載音訊 (MP3)</span>';
+            }
+        }
+
+        downloadVideoCheckbox.addEventListener('change', updateSubmitButtonLabel);
 
         playlistCheckbox.addEventListener('change', function() {
             if (this.checked) {
@@ -460,10 +501,15 @@
                         // 鎖定 UI 並重啟連線
                         urlInput.value = data.url;
                         playlistCheckbox.checked = data.playlist;
+                        downloadVideoCheckbox.checked = Boolean(data.download_video);
+                        downloadSubtitlesCheckbox.checked = Boolean(data.download_subtitles);
                         playlistCheckbox.dispatchEvent(new Event('change'));
                         
                         urlInput.disabled = true;
                         playlistCheckbox.disabled = true;
+                        downloadVideoCheckbox.disabled = true;
+                        downloadSubtitlesCheckbox.disabled = true;
+
                         submitBtn.classList.remove('btn-download');
                         submitBtn.classList.add('btn-stop');
                         submitBtn.innerHTML = '<span>🛑 停止下載</span>';
@@ -473,14 +519,16 @@
                         appendLog('🔄 偵測到背景下載任務，正在接續進度日誌...', 'system');
                         
                         // 重啟日誌連接
-                        connectSSE(data.url, data.playlist);
+                        connectSSE(data.url, data.playlist, data.download_video, data.download_subtitles);
+                    } else {
+                        updateSubmitButtonLabel();
                     }
                 })
                 .catch(err => console.error('無法取得活躍任務狀態:', err));
         });
 
-        function connectSSE(url, playlist) {
-            const queryUrl = `/api/download?url=${encodeURIComponent(url)}&download_playlist=${playlist}`;
+        function connectSSE(url, playlist, downloadVideo, downloadSubtitles) {
+            const queryUrl = `/api/download?url=${encodeURIComponent(url)}&download_playlist=${playlist}&download_video=${downloadVideo}&download_subtitles=${downloadSubtitles}`;
             eventSource = new EventSource(queryUrl);
 
             eventSource.onmessage = function(event) {
@@ -548,12 +596,16 @@
 
             const url = urlInput.value.trim();
             const playlist = playlistCheckbox.checked;
+            const downloadVideo = downloadVideoCheckbox.checked;
+            const downloadSubtitles = downloadSubtitlesCheckbox.checked;
 
             if (!url) return;
 
             // 1. 初始化介面狀態：按鈕不 disable，但外觀改成停止按鈕
             urlInput.disabled = true;
             playlistCheckbox.disabled = true;
+            downloadVideoCheckbox.disabled = true;
+            downloadSubtitlesCheckbox.disabled = true;
             submitBtn.classList.remove('btn-download');
             submitBtn.classList.add('btn-stop');
             submitBtn.innerHTML = '<span>🛑 停止下載</span>';
@@ -564,7 +616,7 @@
             appendLog('🚀 已發起下載請求，正在連接後端...', 'system');
 
             // 3. 連接 SSE
-            connectSSE(url, playlist);
+            connectSSE(url, playlist, downloadVideo, downloadSubtitles);
         });
 
         function appendLog(text, type = 'normal') {
@@ -580,9 +632,11 @@
         function resetForm() {
             urlInput.disabled = false;
             playlistCheckbox.disabled = false;
+            downloadVideoCheckbox.disabled = false;
+            downloadSubtitlesCheckbox.disabled = false;
             submitBtn.classList.remove('btn-stop');
             submitBtn.classList.add('btn-download');
-            submitBtn.innerHTML = '<span>⬇️ 開始下載與轉檔</span>';
+            updateSubmitButtonLabel();
         }
 
         // 自癒輪詢機制 (Self-Healing Fallback): 若背景下載已結束但前端未重置，自動還原為正常下載按鈕
