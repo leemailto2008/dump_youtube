@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-File: /Users/yiching/repo06/wrk_antigravity/DownloadYT/app.py
+File: /Users/<user>/repo06/wrk_antigravity/DownloadYT/app.py
 Description: FastAPI 後端服務，支援 YouTube 下載的即時日誌串流 (SSE) 與閒置 10 分鐘自動關閉功能。
 """
 

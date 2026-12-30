@@ -1,7 +1,7 @@
 #!/usr/bin/env python
 # -*- coding: utf-8 -*-
 """
-File: /Users/yiching/repo06/wrk_antigravity/DownloadYT/download_yt.py
+File: /Users/<user>/repo06/wrk_antigravity/DownloadYT/download_yt.py
 Description: 整合型 YouTube 音訊下載與轉檔工具，使用 yt-dlp 庫以獲得最佳的穩定性與效能。
 """
 

@@ -9,16 +9,16 @@
 
 Andrew 的全域配置中，預設使用者身分為：
 * **預設姓名 (Name)**: `Andrew Lee`
-* **預設信箱 (Email)**: `lee.mailto@icloud.com`
+* **預設信箱 (Email)**: `<email-1>`
 
 ### 📂 動態目錄載入 (Conditional IncludeIf)
 全域 `~/.gitconfig` 中配置了 `includeIf`，會根據專案目錄路徑自動載入對應的 Git 信箱：
-1. **路徑符合 `/Users/yiching/repo05/alntu2/`**：
+1. **路徑符合 `/Users/<user>/repo05/alntu2/`**：
    * 載入配置：`~/.gitconfig-alntu2`
-   * 信箱：`user.email=lee.mailto@icloud.com` (alntu2 帳戶)
-2. **路徑符合 `/Users/yiching/repo05/leemailto2008/`**：
+   * 信箱：`user.email=<email-1>` (alntu2 帳戶)
+2. **路徑符合 `/Users/<user>/repo05/leemailto2008/`**：
    * 載入配置：`~/.gitconfig-leemailto2008`
-   * 信箱：`user.email=lee.mailto2008@gmail.com` (leemailto2008 帳戶)
+   * 信箱：`user.email=<email-2>` (leemailto2008 帳戶)
 
 > [!IMPORTANT]
 > **AI 提醒**：若新專案目錄在上述路徑之外（例如在 `repo06` 等其他目錄），`includeIf` 將不會觸發。此時必須**手動設定本地 Git 信箱**（例如 `git config --local user.email "對應信箱"`）來符合遠端帳戶。
@@ -31,9 +31,9 @@ SSH 設定檔位於 `~/.ssh/config`，定義了以下不同的 GitHub 連線 Hos
 
 | 帳號別名 (Host) | 對應 GitHub 帳號 | 使用之 SSH 金鑰 (IdentityFile) | 說明 |
 | :--- | :--- | :--- | :--- |
-| **`github.com`** | `alntu2` | `~/.ssh/id_rsa` | 系統預設連線金鑰 |
-| **`github-icloud`** | `alntu2` | `~/.ssh/id_rsa_alntu2` | iCloud 帳號專用別名 |
-| **`github-gmail`** | **`leemailto2008`** | `~/.ssh/id_ed25519_leemailto2008` | Gmail 帳號專用別名 |
+| **`github.com`** | `alntu2` | `~/.ssh/<key-1>` | 系統預設連線金鑰 |
+| **`github-icloud`** | `alntu2` | `~/.ssh/<key-2>` | iCloud 帳號專用別名 |
+| **`github-gmail`** | **`leemailto2008`** | `~/.ssh/<key-3>` | Gmail 帳號專用別名 |
 
 ---
 
@@ -49,7 +49,7 @@ SSH 設定檔位於 `~/.ssh/config`，定義了以下不同的 GitHub 連線 Hos
    * 使用指令：`git remote set-url origin git@github-gmail:leemailto2008/some_repo.git`
 3. **確認並設定本地 Git 信箱 (Local Email)**：
    * 檢查當前目錄是否被 `includeIf` 覆蓋。若無，請手動設定：
-     `git config --local user.email "lee.mailto2008@gmail.com"`
+     `git config --local user.email "<email-2>"`
 4. **修正已建立的 Commit 作者（選用）**：
    * 若在設定正確信箱前就已建立 Commit，請執行以下指令重設作者：
      `git commit --amend --reset-author --no-edit`
